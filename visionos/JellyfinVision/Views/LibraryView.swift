@@ -8,6 +8,7 @@ struct LibraryView: View {
     @State private var total = 0
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var loadGeneration = 0
 
     private let pageSize = 100
 
@@ -47,8 +48,10 @@ struct LibraryView: View {
     }
 
     private func load(reset: Bool) async {
-        guard let client = appModel.authedClient, let userId = appModel.userId else { return }
-        if isLoading { return }
+        guard let client = appModel.client, let userId = appModel.user?.Id else { return }
+        if !reset && isLoading { return }
+        loadGeneration += 1
+        let generation = loadGeneration
         isLoading = true
         errorMessage = nil
 
@@ -61,6 +64,7 @@ struct LibraryView: View {
                 limit: pageSize,
                 includeItemTypes: Format.includeItemTypes(for: library.CollectionType)
             )
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             total = result.TotalRecordCount ?? (startIndex + result.Items.count)
             if reset {
                 items = result.Items
@@ -68,8 +72,10 @@ struct LibraryView: View {
                 items.append(contentsOf: result.Items)
             }
         } catch {
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
+        guard generation == loadGeneration else { return }
         isLoading = false
     }
 }

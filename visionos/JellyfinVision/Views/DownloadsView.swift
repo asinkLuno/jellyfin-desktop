@@ -55,7 +55,7 @@ struct DownloadsView: View {
                                             value: PlaybackRequest(
                                                 itemId: record.itemId,
                                                 itemName: record.displayName,
-                                                startPositionTicks: nil
+                                                startPositionTicks: downloads.localPositionTicks(for: record.itemId)
                                             )
                                         )
                                     } label: {

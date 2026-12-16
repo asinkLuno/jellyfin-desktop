@@ -35,7 +35,7 @@ enum Format {
         return String(format: "%d:%02d", minutes, secs)
     }
 
-    /// "S01E02" / "第 1 季 第 2 集"
+    /// "S01E02"
     static func episodeCode(_ item: BaseItemDto) -> String? {
         guard let season = item.ParentIndexNumber, let episode = item.IndexNumber else { return nil }
         return String(format: "S%02dE%02d", season, episode)
@@ -51,32 +51,25 @@ enum Format {
         return item.itemType ?? ""
     }
 
+    private static let libraryTypes: [String: (icon: String, itemType: String?)] = [
+        "movies": ("film", "Movie"),
+        "tvshows": ("tv", "Series"),
+        "music": ("music.note", "MusicAlbum"),
+        "musicvideos": ("music.note.list", "MusicVideo"),
+        "homevideos": ("video", "Video"),
+        "books": ("book", "Book"),
+        "boxsets": ("square.stack", "BoxSet"),
+        "playlists": ("music.note.list", "Playlist"),
+        "livetv": ("dot.radiowaves.left.and.right", nil)
+    ]
+
     static func libraryIcon(for collectionType: String?) -> String {
-        switch collectionType {
-        case "movies": return "film"
-        case "tvshows": return "tv"
-        case "music": return "music.note"
-        case "musicvideos": return "music.note.list"
-        case "homevideos": return "video"
-        case "books": return "book"
-        case "boxsets": return "square.stack"
-        case "playlists": return "music.note.list"
-        case "livetv": return "dot.radiowaves.left.and.right"
-        default: return "rectangle.stack"
-        }
+        guard let collectionType else { return "rectangle.stack" }
+        return libraryTypes[collectionType]?.icon ?? "rectangle.stack"
     }
 
     static func includeItemTypes(for collectionType: String?) -> String? {
-        switch collectionType {
-        case "movies": return "Movie"
-        case "tvshows": return "Series"
-        case "music": return "MusicAlbum"
-        case "musicvideos": return "MusicVideo"
-        case "homevideos": return "Video"
-        case "books": return "Book"
-        case "boxsets": return "BoxSet"
-        case "playlists": return "Playlist"
-        default: return nil
-        }
+        guard let collectionType else { return nil }
+        return libraryTypes[collectionType]?.itemType
     }
 }

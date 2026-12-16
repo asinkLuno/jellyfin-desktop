@@ -8,13 +8,13 @@ enum DeviceProfileBuilder {
         if directPlayEnabled {
             directPlayProfiles = [
                 [
-                    "Container": "mp4,m4v,mov",
+                    "Container": PlaybackFormats.videoContainers.joined(separator: ","),
                     "Type": "Video",
                     "VideoCodec": "h264,hevc",
                     "AudioCodec": "aac,mp3,ac3,eac3,alac,flac"
                 ],
                 [
-                    "Container": "mp3,aac,m4a,flac,wav,alac",
+                    "Container": PlaybackFormats.audioContainers.joined(separator: ","),
                     "Type": "Audio",
                     "AudioCodec": "aac,mp3,flac,alac,pcm_s16le"
                 ]

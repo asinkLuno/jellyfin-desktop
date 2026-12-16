@@ -30,7 +30,9 @@ struct PlayerView: View {
                     .padding(.top, 12)
                     .padding(.horizontal, 16)
                 Spacer()
-                if !controller.isLoading && controller.errorMessage == nil {
+                // Native AVPlayer controls take over while playing; keep the
+                // custom transport bar out of the picture until paused.
+                if !controller.isLoading && controller.errorMessage == nil && !controller.isPlaying {
                     bottomControls
                         .padding(.bottom, 24)
                 }
@@ -56,7 +58,6 @@ struct PlayerView: View {
                 .padding(32)
             }
         }
-        .frame(width: appModel.playerWindowPreset.size.width, height: appModel.playerWindowPreset.size.height)
         .task {
             await controller.start(appModel: appModel, downloads: downloads)
         }
@@ -82,7 +83,7 @@ struct PlayerView: View {
                 Button {
                     controller.selectExperience(experience)
                 } label: {
-                    Label(experienceTitle(experience), systemImage: experienceIcon(experience))
+                    Label(experience.displayTitle, systemImage: experience.displayIcon)
                 }
                 .buttonStyle(.bordered)
                 .tint(controller.currentExperience == experience ? Color.accentColor : Color.secondary)
@@ -111,50 +112,63 @@ struct PlayerView: View {
     }
 
     private var audioMenu: some View {
+        streamMenu(
+            title: "音轨",
+            systemImage: "waveform",
+            streams: controller.audioStreams,
+            selectedIndex: controller.selectedAudioIndex,
+            includeOffOption: false,
+            select: controller.selectAudio
+        )
+    }
+
+    private var subtitleMenu: some View {
+        streamMenu(
+            title: "字幕",
+            systemImage: "captions.bubble",
+            streams: controller.subtitleStreams,
+            selectedIndex: controller.selectedSubtitleIndex,
+            includeOffOption: true,
+            select: controller.selectSubtitle
+        )
+    }
+
+    private func streamMenu(
+        title: String,
+        systemImage: String,
+        streams: [MediaStream],
+        selectedIndex: Int?,
+        includeOffOption: Bool,
+        select: @escaping (Int) -> Void
+    ) -> some View {
         Menu {
-            ForEach(controller.audioStreams) { stream in
+            if includeOffOption {
                 Button {
-                    controller.selectAudio(stream.Index)
+                    select(-1)
                 } label: {
-                    if controller.selectedAudioIndex == stream.Index {
-                        Label(streamLabel(stream), systemImage: "checkmark")
-                    } else {
-                        Text(streamLabel(stream))
-                    }
+                    menuLabel("关闭字幕", selected: selectedIndex == -1)
+                }
+            }
+            ForEach(streams) { stream in
+                Button {
+                    select(stream.Index)
+                } label: {
+                    menuLabel(streamLabel(stream), selected: selectedIndex == stream.Index)
                 }
             }
         } label: {
-            Label("音轨", systemImage: "waveform")
+            Label(title, systemImage: systemImage)
         }
         .buttonStyle(.bordered)
     }
 
-    private var subtitleMenu: some View {
-        Menu {
-            Button {
-                controller.selectSubtitle(-1)
-            } label: {
-                if controller.selectedSubtitleIndex == -1 {
-                    Label("关闭字幕", systemImage: "checkmark")
-                } else {
-                    Text("关闭字幕")
-                }
-            }
-            ForEach(controller.subtitleStreams) { stream in
-                Button {
-                    controller.selectSubtitle(stream.Index)
-                } label: {
-                    if controller.selectedSubtitleIndex == stream.Index {
-                        Label(streamLabel(stream), systemImage: "checkmark")
-                    } else {
-                        Text(streamLabel(stream))
-                    }
-                }
-            }
-        } label: {
-            Label("字幕", systemImage: "captions.bubble")
+    @ViewBuilder
+    private func menuLabel(_ title: String, selected: Bool) -> some View {
+        if selected {
+            Label(title, systemImage: "checkmark")
+        } else {
+            Text(title)
         }
-        .buttonStyle(.bordered)
     }
 
     // MARK: - Bottom controls
@@ -213,35 +227,4 @@ struct PlayerView: View {
         return "轨道 \(stream.Index)"
     }
 
-    private func experienceTitle(_ experience: AVExperienceController.Experience) -> String {
-        switch experience {
-        case .embedded:
-            return "窗口"
-        case .expanded:
-            return "剧院"
-        case .multiview:
-            return "多视图"
-        default:
-            if #available(visionOS 26.0, *), experience == .immersive {
-                return "沉浸式"
-            }
-            return "视角"
-        }
-    }
-
-    private func experienceIcon(_ experience: AVExperienceController.Experience) -> String {
-        switch experience {
-        case .embedded:
-            return "macwindow"
-        case .expanded:
-            return "rectangle.inset.filled"
-        case .multiview:
-            return "rectangle.on.rectangle"
-        default:
-            if #available(visionOS 26.0, *), experience == .immersive {
-                return "visionpro"
-            }
-            return "eye"
-        }
-    }
 }

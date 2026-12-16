@@ -47,7 +47,7 @@ struct SettingsView: View {
             }
 
             Section("关于") {
-                LabeledContent("客户端", value: "Jellyfin Vision 1.0.0")
+                LabeledContent("客户端", value: "Jellyfin Vision \(JellyfinClient.clientVersion)")
                 LabeledContent("设备", value: "Apple Vision Pro")
                 Text("基于仓库内 Jellyfin Desktop 的功能整理，使用 SwiftUI + AVPlayer 原生实现。")
                     .font(.footnote)

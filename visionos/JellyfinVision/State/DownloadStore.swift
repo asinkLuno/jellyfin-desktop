@@ -1,9 +1,9 @@
+import Combine
 import Foundation
 
 struct DownloadRecord: Codable, Identifiable, Hashable {
     let itemId: String
     let name: String
-    let itemType: String?
     let seriesName: String?
     let fileExtension: String
     let downloadedAt: Date
@@ -34,20 +34,27 @@ final class DownloadStore: ObservableObject {
 
     private let directory: URL
     private let indexURL: URL
-    private var tasks: [String: URLSessionDownloadTask] = [:]
+    private let defaults: UserDefaults
     private var sessions: [String: URLSession] = [:]
     private var tokens: [String: UUID] = [:]
+    private var positions: [String: Int64] = [:]
 
-    private static let videoExtensions: Set<String> = ["mp4", "m4v", "mov"]
-    private static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "alac"]
+    private enum Keys {
+        static let positions = "jf.downloadPositions"
+    }
+
+    private static let videoExtensions = Set(PlaybackFormats.videoContainers)
+    private static let audioExtensions = Set(PlaybackFormats.audioContainers)
 
     init() {
+        defaults = .standard
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         directory = base.appendingPathComponent("JellyfinVision/Downloads", isDirectory: true)
         indexURL = directory.appendingPathComponent("index.json")
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         loadIndex()
+        loadPositions()
     }
 
     static func downloadExtension(for item: BaseItemDto) -> String? {
@@ -86,6 +93,23 @@ final class DownloadStore: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    // MARK: - Local resume positions
+
+    func localPositionTicks(for itemId: String) -> Int64? {
+        guard let ticks = positions[itemId], ticks > 0 else { return nil }
+        return ticks
+    }
+
+    func setLocalPositionTicks(_ ticks: Int64?, for itemId: String) {
+        if let ticks, ticks > 0 {
+            guard positions[itemId] != ticks else { return }
+            positions[itemId] = ticks
+        } else {
+            guard positions.removeValue(forKey: itemId) != nil else { return }
+        }
+        savePositions()
+    }
+
     func download(item: BaseItemDto, client: JellyfinClient) {
         let itemId = item.Id
         guard records.allSatisfy({ $0.itemId != itemId }), progress[itemId] == nil else { return }
@@ -99,7 +123,6 @@ final class DownloadStore: ObservableObject {
         let record = DownloadRecord(
             itemId: itemId,
             name: item.Name ?? "未命名",
-            itemType: item.itemType,
             seriesName: item.SeriesName,
             fileExtension: fileExtension,
             downloadedAt: Date()
@@ -111,7 +134,6 @@ final class DownloadStore: ObservableObject {
         let token = UUID()
         tokens[itemId] = token
         let delegate = DownloadDelegate(
-            itemId: itemId,
             destination: destination,
             onProgress: { [weak self] value in
                 Task { @MainActor in
@@ -127,14 +149,11 @@ final class DownloadStore: ObservableObject {
         let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
         let task = session.downloadTask(with: client.downloadRequest(itemId: itemId))
         sessions[itemId] = session
-        tasks[itemId] = task
         task.resume()
     }
 
     func delete(itemId: String) {
         tokens[itemId] = nil
-        tasks[itemId]?.cancel()
-        tasks[itemId] = nil
         sessions[itemId]?.invalidateAndCancel()
         sessions[itemId] = nil
 
@@ -146,6 +165,7 @@ final class DownloadStore: ObservableObject {
         activeRecords.removeAll { $0.itemId == itemId }
         progress[itemId] = nil
         errors[itemId] = nil
+        setLocalPositionTicks(nil, for: itemId)
         saveIndex()
     }
 
@@ -163,7 +183,6 @@ final class DownloadStore: ObservableObject {
     private func finish(_ result: Result<Void, Error>, record: DownloadRecord, token: UUID) {
         guard tokens[record.itemId] == token else { return }
         tokens[record.itemId] = nil
-        tasks[record.itemId] = nil
         sessions.removeValue(forKey: record.itemId)?.finishTasksAndInvalidate()
         activeRecords.removeAll { $0.itemId == record.itemId }
 
@@ -201,23 +220,33 @@ final class DownloadStore: ObservableObject {
         guard let data = try? JSONEncoder().encode(records) else { return }
         try? data.write(to: indexURL, options: .atomic)
     }
+
+    private func loadPositions() {
+        guard let data = defaults.data(forKey: Keys.positions),
+              let saved = try? JSONDecoder().decode([String: Int64].self, from: data) else { return }
+        positions = saved
+    }
+
+    private func savePositions() {
+        guard let data = try? JSONEncoder().encode(positions) else { return }
+        defaults.set(data, forKey: Keys.positions)
+    }
 }
 
 private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
-    private let itemId: String
     private let destination: URL
     private let onProgress: (Double) -> Void
     private let onFinish: (Result<Void, Error>) -> Void
     private let lock = NSLock()
     private var finished = false
+    private var lastReportedProgress = -1.0
+    private var lastReportedAt = Date.distantPast
 
     init(
-        itemId: String,
         destination: URL,
         onProgress: @escaping (Double) -> Void,
         onFinish: @escaping (Result<Void, Error>) -> Void
     ) {
-        self.itemId = itemId
         self.destination = destination
         self.onProgress = onProgress
         self.onFinish = onFinish
@@ -231,7 +260,15 @@ private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
         totalBytesExpectedToWrite: Int64
     ) {
         guard totalBytesExpectedToWrite > 0 else { return }
-        onProgress(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+        let value = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+        let now = Date()
+        let shouldReport = value >= 1
+            || value - lastReportedProgress >= 0.01
+            || now.timeIntervalSince(lastReportedAt) >= 0.25
+        guard shouldReport else { return }
+        lastReportedProgress = value
+        lastReportedAt = now
+        onProgress(value)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {

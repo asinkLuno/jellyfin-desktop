@@ -86,8 +86,8 @@ struct ItemDetailView: View {
 
     @ViewBuilder
     private var backdrop: some View {
-        if let baseURL = appModel.baseURL,
-           let url = ImageURL.backdrop(baseURL: baseURL, item: current, token: appModel.client?.accessToken) {
+        if let client = appModel.client,
+           let url = ImageURL.backdrop(client: client, item: current) {
             RemoteImage(url: url, aspectRatio: 16.0 / 7.0, cornerRadius: 18, placeholderSystemImage: "photo")
                 .frame(maxWidth: .infinity)
         }
@@ -118,6 +118,7 @@ struct ItemDetailView: View {
                         EpisodeRow(episode: episode)
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                 }
             }
         }
@@ -187,14 +188,15 @@ struct ItemDetailView: View {
                     .foregroundStyle(.red)
             }
         case .notDownloaded:
+            let canDownload = DownloadStore.canDownload(item: target)
             Button {
                 startDownload(target)
             } label: {
                 Label("下载离线", systemImage: "arrow.down.circle")
             }
             .buttonStyle(.bordered)
-            .disabled(!DownloadStore.canDownload(item: target))
-            .help(DownloadStore.canDownload(item: target) ? "保存到本机，离线观看" : "仅支持 MP4/MOV 或常见音频格式离线下载")
+            .disabled(!canDownload)
+            .help(canDownload ? "保存到本机，离线观看" : "仅支持 MP4/MOV 或常见音频格式离线下载")
         }
     }
 
@@ -244,8 +246,8 @@ struct ItemDetailView: View {
     }
 
     private var posterURL: URL? {
-        guard let baseURL = appModel.baseURL else { return nil }
-        return ImageURL.primary(baseURL: baseURL, item: current, maxWidth: 500, token: appModel.client?.accessToken)
+        guard let client = appModel.client else { return nil }
+        return ImageURL.primary(client: client, item: current, maxWidth: 500)
     }
 
     // MARK: - Actions
@@ -260,38 +262,47 @@ struct ItemDetailView: View {
     }
 
     private func startDownload(_ target: BaseItemDto) {
-        guard let client = appModel.authedClient else { return }
+        guard let client = appModel.client else { return }
         downloads.download(item: target, client: client)
     }
 
     private func load() async {
-        guard let client = appModel.authedClient, let userId = appModel.userId else { return }
+        guard let client = appModel.client, let userId = appModel.user?.Id else { return }
         isLoading = true
         errorMessage = nil
+        seasons = []
+        episodes = []
 
         do {
             let full = try await client.item(userId: userId, itemId: item.Id)
+            guard !Task.isCancelled else { return }
             detail = full
 
             switch full.itemType {
             case "Series":
-                seasons = try await client.seasons(userId: userId, seriesId: full.Id)
+                let loadedSeasons = try await client.seasons(userId: userId, seriesId: full.Id)
+                guard !Task.isCancelled else { return }
+                seasons = loadedSeasons
             case "Season":
                 let seriesId = full.SeriesId ?? item.SeriesId
                 if let seriesId {
-                    episodes = try await client.episodes(userId: userId, seriesId: seriesId, seasonId: full.Id)
+                    let loadedEpisodes = try await client.episodes(userId: userId, seriesId: seriesId, seasonId: full.Id)
+                    guard !Task.isCancelled else { return }
+                    episodes = loadedEpisodes
                 }
             default:
                 break
             }
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
+        guard !Task.isCancelled else { return }
         isLoading = false
     }
 
     private func reload() async {
-        guard let client = appModel.authedClient, let userId = appModel.userId else { return }
+        guard let client = appModel.client, let userId = appModel.user?.Id else { return }
         if let full = try? await client.item(userId: userId, itemId: item.Id) {
             detail = full
         }
@@ -299,7 +310,7 @@ struct ItemDetailView: View {
     }
 
     private func toggleFavorite() async {
-        guard let client = appModel.authedClient, let userId = appModel.userId else { return }
+        guard let client = appModel.client, let userId = appModel.user?.Id else { return }
         do {
             try await client.setFavorite(userId: userId, itemId: current.Id, favorite: !isFavorite)
             await reload()
@@ -309,7 +320,7 @@ struct ItemDetailView: View {
     }
 
     private func togglePlayed() async {
-        guard let client = appModel.authedClient, let userId = appModel.userId else { return }
+        guard let client = appModel.client, let userId = appModel.user?.Id else { return }
         do {
             try await client.setPlayed(userId: userId, itemId: current.Id, played: !isPlayed)
             await reload()
@@ -372,7 +383,7 @@ private struct EpisodeRow: View {
     }
 
     private var thumbURL: URL? {
-        guard let baseURL = appModel.baseURL else { return nil }
-        return ImageURL.thumb(baseURL: baseURL, item: episode, maxWidth: 600, token: appModel.client?.accessToken)
+        guard let client = appModel.client else { return nil }
+        return ImageURL.thumb(client: client, item: episode, maxWidth: 600)
     }
 }

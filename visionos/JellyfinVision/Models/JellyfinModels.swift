@@ -3,7 +3,6 @@ import Foundation
 struct PublicSystemInfo: Codable, Hashable, Sendable {
     let ServerName: String?
     let Version: String?
-    let Id: String?
 }
 
 struct UserDto: Codable, Hashable, Identifiable, Sendable {
@@ -35,7 +34,6 @@ struct BaseItemDto: Codable, Hashable, Identifiable, Sendable {
     let ParentIndexNumber: Int?
     let SeriesName: String?
     let SeriesId: String?
-    let SeasonId: String?
     let CollectionType: String?
     let OfficialRating: String?
     let CommunityRating: Double?
@@ -47,15 +45,13 @@ struct BaseItemDto: Codable, Hashable, Identifiable, Sendable {
     let ParentBackdropItemId: String?
     let SeriesPrimaryImageTag: String?
     let SeriesThumbImageTag: String?
-    let ChildCount: Int?
-    let RecursiveItemCount: Int?
     var id: String { Id }
 
     private enum CodingKeys: String, CodingKey {
         case Id, Name, Overview, ProductionYear, RunTimeTicks, IndexNumber, ParentIndexNumber
-        case SeriesName, SeriesId, SeasonId, CollectionType, OfficialRating, CommunityRating
+        case SeriesName, SeriesId, CollectionType, OfficialRating, CommunityRating
         case MediaSources, UserData, ImageTags, BackdropImageTags, ParentBackdropImageTags
-        case ParentBackdropItemId, SeriesPrimaryImageTag, SeriesThumbImageTag, ChildCount, RecursiveItemCount
+        case ParentBackdropItemId, SeriesPrimaryImageTag, SeriesThumbImageTag
         case itemType = "Type"
     }
 }
@@ -63,7 +59,6 @@ struct BaseItemDto: Codable, Hashable, Identifiable, Sendable {
 struct QueryResult<Item: Codable & Sendable>: Codable, Sendable {
     let Items: [Item]
     let TotalRecordCount: Int?
-    let StartIndex: Int?
 }
 
 struct MediaStream: Codable, Hashable, Identifiable, Sendable {
@@ -83,7 +78,6 @@ struct MediaStream: Codable, Hashable, Identifiable, Sendable {
 
 struct MediaSourceInfo: Codable, Hashable, Sendable {
     let Id: String?
-    let Name: String?
     let Container: String?
     let RunTimeTicks: Int64?
     let SupportsDirectPlay: Bool?

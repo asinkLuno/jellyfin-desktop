@@ -1,9 +1,17 @@
+import Foundation
 import SwiftUI
 
 @main
 struct JellyfinVisionApp: App {
     @StateObject private var appModel = AppModel()
     @StateObject private var downloads = DownloadStore()
+
+    init() {
+        URLCache.shared = URLCache(
+            memoryCapacity: 64 * 1024 * 1024,
+            diskCapacity: 256 * 1024 * 1024
+        )
+    }
 
     var body: some Scene {
         WindowGroup {

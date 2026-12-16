@@ -14,24 +14,46 @@ final class PlaybackController: NSObject, ObservableObject {
     @Published var selectedAudioIndex: Int?
     @Published var selectedSubtitleIndex: Int?
     @Published var isPlaying = false
-    @Published private(set) var isLocalPlayback = false
     @Published private(set) var availableExperiences: [AVExperienceController.Experience] = []
     @Published private(set) var currentExperience: AVExperienceController.Experience = .embedded
 
-    private struct ActivePlayback {
-        let mediaSourceId: String?
-        let playSessionId: String?
-        let playMethod: String
+    private enum PlaybackSource {
+        case local
+        case network(mediaSourceId: String?, playSessionId: String?, playMethod: String)
+
+        var isLocal: Bool {
+            if case .local = self { return true }
+            return false
+        }
+
+        var mediaSourceId: String? {
+            if case .network(let id, _, _) = self { return id }
+            return nil
+        }
+
+        var playSessionId: String? {
+            if case .network(_, let id, _) = self { return id }
+            return nil
+        }
+
+        var playMethod: String {
+            switch self {
+            case .local: return "DirectPlay"
+            case .network(_, _, let method): return method
+            }
+        }
     }
 
     private weak var appModel: AppModel?
     private weak var downloads: DownloadStore?
     private weak var viewController: AVPlayerViewController?
-    private var activePlayback: ActivePlayback?
+    @Published private var playbackSource: PlaybackSource?
     private var didInitializeSelection = false
     private var hasAppliedPreferredExperience = false
     private var cancellables = Set<AnyCancellable>()
     private var progressTask: Task<Void, Never>?
+    private var loadTask: Task<Void, Never>?
+    private var loadGeneration = 0
 
     init(request: PlaybackRequest) {
         self.request = request
@@ -53,6 +75,10 @@ final class PlaybackController: NSObject, ObservableObject {
         mediaStreams.filter { $0.streamType == "Subtitle" }
     }
 
+    var isLocalPlayback: Bool {
+        playbackSource?.isLocal ?? false
+    }
+
     // MARK: - Lifecycle
 
     func start(appModel: AppModel, downloads: DownloadStore) async {
@@ -60,11 +86,8 @@ final class PlaybackController: NSObject, ObservableObject {
         self.downloads = downloads
         configureAudioSession(spatialAudioEnabled: appModel.spatialAudioEnabled)
 
-        if let localURL = downloads.localURL(for: request.itemId) {
-            await loadLocal(url: localURL)
-        } else {
-            await loadNetwork(seekSeconds: nil)
-        }
+        loadGeneration += 1
+        await performLoad(seekSeconds: nil, generation: loadGeneration)
 
         if progressTask == nil {
             progressTask = Task { [weak self] in
@@ -75,32 +98,46 @@ final class PlaybackController: NSObject, ObservableObject {
 
     func attach(viewController: AVPlayerViewController) {
         self.viewController = viewController
-        if viewController.player !== player {
-            viewController.player = player
-        }
         let experienceController = viewController.experienceController
         experienceController.delegate = self
-        updateAvailableExperiences(experienceController.availableExperiences)
-        currentExperience = experienceController.experience
-        Task { @MainActor in
+        // makeUIViewController calls this during a SwiftUI view update; defer
+        // @Published changes to the next main-actor turn.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.updateAvailableExperiences(experienceController.availableExperiences)
+            self.currentExperience = experienceController.experience
             await self.applyPreferredExperienceIfNeeded()
         }
     }
 
     func stopPlayback() {
+        loadGeneration += 1
+        loadTask?.cancel()
+        loadTask = nil
         progressTask?.cancel()
         progressTask = nil
         Task { await finishPlayback(completed: false) }
     }
 
     func retry() {
-        guard let downloads else { return }
-        Task {
-            if let localURL = downloads.localURL(for: request.itemId) {
-                await loadLocal(url: localURL)
-            } else {
-                await loadNetwork(seekSeconds: nil)
-            }
+        scheduleLoad()
+    }
+
+    private func scheduleLoad(seekSeconds: Double? = nil) {
+        loadTask?.cancel()
+        loadGeneration += 1
+        let generation = loadGeneration
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            await self.performLoad(seekSeconds: seekSeconds, generation: generation)
+        }
+    }
+
+    private func performLoad(seekSeconds: Double?, generation: Int) async {
+        if let localURL = downloads?.localURL(for: request.itemId) {
+            await loadLocal(url: localURL, generation: generation)
+        } else {
+            await loadNetwork(seekSeconds: seekSeconds, generation: generation)
         }
     }
 
@@ -141,71 +178,98 @@ final class PlaybackController: NSObject, ObservableObject {
     private func reloadFromCurrentPosition() {
         let seconds = player.currentTime().seconds
         let seek = seconds.isFinite ? seconds : nil
-        Task { await loadNetwork(seekSeconds: seek) }
+        scheduleLoad(seekSeconds: seek)
     }
 
     // MARK: - Loading
 
-    private func loadLocal(url: URL) async {
+    private func isCurrent(_ generation: Int) -> Bool {
+        generation == loadGeneration && !Task.isCancelled
+    }
+
+    @discardableResult
+    private func beginLoad(generation: Int) async -> Bool {
+        guard isCurrent(generation) else { return false }
         isLoading = true
         errorMessage = nil
-
-        if activePlayback != nil {
+        if playbackSource != nil {
             await finishPlayback(completed: false, reportOnly: true)
         }
+        return isCurrent(generation)
+    }
 
-        isLocalPlayback = true
-        mediaStreams = []
-        let item = AVPlayerItem(url: url)
-        configureSpatialAudio(on: item, enabled: appModel?.spatialAudioEnabled ?? true)
-        player.replaceCurrentItem(with: item)
-
-        let active = ActivePlayback(mediaSourceId: nil, playSessionId: nil, playMethod: "DirectPlay")
-        activePlayback = active
-
-        let startSeconds: Double
-        if let ticks = request.startPositionTicks, ticks > 0 {
-            startSeconds = Format.seconds(fromTicks: ticks)
-        } else {
-            startSeconds = 0
-        }
+    private func startPlayback(
+        source: PlaybackSource,
+        startSeconds: Double,
+        generation: Int,
+        reportingClient: JellyfinClient?
+    ) async {
         if startSeconds > 1 {
             _ = await player.seek(
                 to: CMTime(seconds: startSeconds, preferredTimescale: 600),
                 toleranceBefore: .zero,
                 toleranceAfter: .zero
             )
+            guard isCurrent(generation) else { return }
         }
         player.play()
         isLoading = false
 
-        if let appModel, !appModel.isOffline, let client = appModel.authedClient {
+        if let reportingClient {
             let payload = reportPayload(
                 positionTicks: Format.ticks(seconds: startSeconds),
-                active: active,
+                source: source,
                 isPaused: false
             )
-            Task { try? await client.reportPlayback(.start, payload: payload) }
+            Task { try? await reportingClient.reportPlayback(.start, payload: payload) }
         }
 
         await applyPreferredExperienceIfNeeded()
     }
 
-    private func loadNetwork(seekSeconds: Double?) async {
-        guard let appModel, let client = appModel.authedClient, let userId = appModel.userId else {
+    private func loadLocal(url: URL, generation: Int) async {
+        guard await beginLoad(generation: generation) else { return }
+
+        mediaStreams = []
+        let asset = AVURLAsset(url: url)
+        let item = AVPlayerItem(asset: asset)
+        configureSpatialAudio(on: item, enabled: appModel?.spatialAudioEnabled ?? true)
+        player.replaceCurrentItem(with: item)
+
+        let source = PlaybackSource.local
+        playbackSource = source
+
+        var startSeconds = 0.0
+        if let ticks = request.startPositionTicks ?? downloads?.localPositionTicks(for: request.itemId), ticks > 0 {
+            startSeconds = Format.seconds(fromTicks: ticks)
+        }
+        if startSeconds > 0 {
+            let duration = (try? await asset.load(.duration))?.seconds ?? 0
+            if duration.isFinite, duration > 0, startSeconds >= duration * 0.95 {
+                startSeconds = 0
+            }
+        }
+        guard isCurrent(generation) else { return }
+
+        var reportingClient: JellyfinClient?
+        if let appModel, !appModel.isOffline {
+            reportingClient = appModel.client
+        }
+        await startPlayback(
+            source: source,
+            startSeconds: startSeconds,
+            generation: generation,
+            reportingClient: reportingClient
+        )
+    }
+
+    private func loadNetwork(seekSeconds: Double?, generation: Int) async {
+        guard let appModel, let client = appModel.client, let userId = appModel.user?.Id else {
             isLoading = false
             errorMessage = "尚未登录"
             return
         }
-
-        isLoading = true
-        errorMessage = nil
-
-        if activePlayback != nil {
-            await finishPlayback(completed: false, reportOnly: true)
-        }
-
-        isLocalPlayback = false
+        guard await beginLoad(generation: generation) else { return }
 
         do {
             let profile = DeviceProfileBuilder.build(
@@ -221,62 +285,55 @@ final class PlaybackController: NSObject, ObservableObject {
                 subtitleStreamIndex: selectedSubtitleIndex,
                 allowDirectPlay: appModel.directPlayEnabled
             )
+            guard isCurrent(generation) else { return }
 
-            guard let source = response.MediaSources?.first(where: {
+            guard let mediaSource = response.MediaSources?.first(where: {
+                $0.SupportsDirectPlay == true && ($0.TranscodingUrl ?? "").isEmpty
+            }) ?? response.MediaSources?.first(where: {
                 $0.TranscodingUrl != nil || $0.SupportsDirectPlay == true
             }) ?? response.MediaSources?.first else {
                 throw JellyfinError.noPlayableSource
             }
 
-            let streams = source.MediaStreams ?? []
+            let streams = mediaSource.MediaStreams ?? []
             mediaStreams = streams
             if !didInitializeSelection {
                 didInitializeSelection = true
                 if selectedAudioIndex == nil {
-                    selectedAudioIndex = source.DefaultAudioStreamIndex
+                    selectedAudioIndex = mediaSource.DefaultAudioStreamIndex
                         ?? streams.first(where: { $0.streamType == "Audio" })?.Index
                 }
                 if selectedSubtitleIndex == nil {
-                    selectedSubtitleIndex = source.DefaultSubtitleStreamIndex
+                    selectedSubtitleIndex = mediaSource.DefaultSubtitleStreamIndex
                 }
             }
 
-            guard let url = playbackURL(source: source, client: client) else {
+            guard let url = playbackURL(source: mediaSource, client: client) else {
                 throw JellyfinError.noPlayableSource
             }
 
-            let isTranscode = !(source.TranscodingUrl ?? "").isEmpty
+            let isTranscode = !(mediaSource.TranscodingUrl ?? "").isEmpty
             let asset = AVURLAsset(url: url)
             let playerItem = AVPlayerItem(asset: asset)
             configureSpatialAudio(on: playerItem, enabled: appModel.spatialAudioEnabled)
             player.replaceCurrentItem(with: playerItem)
 
-            let active = ActivePlayback(
-                mediaSourceId: source.Id,
-                playSessionId: response.PlaySessionId ?? source.PlaySessionId,
+            let source = PlaybackSource.network(
+                mediaSourceId: mediaSource.Id,
+                playSessionId: response.PlaySessionId ?? mediaSource.PlaySessionId,
                 playMethod: isTranscode ? "Transcode" : "DirectPlay"
             )
-            activePlayback = active
+            playbackSource = source
 
-            let startSeconds = resolveStartSeconds(source: source, override: seekSeconds)
-            if startSeconds > 1 {
-                _ = await player.seek(
-                    to: CMTime(seconds: startSeconds, preferredTimescale: 600),
-                    toleranceBefore: .zero,
-                    toleranceAfter: .zero
-                )
-            }
-            player.play()
-            isLoading = false
-
-            let startPayload = reportPayload(
-                positionTicks: Format.ticks(seconds: startSeconds),
-                active: active,
-                isPaused: false
+            let startSeconds = resolveStartSeconds(source: mediaSource, override: seekSeconds)
+            await startPlayback(
+                source: source,
+                startSeconds: startSeconds,
+                generation: generation,
+                reportingClient: client
             )
-            try? await client.reportPlayback(.start, payload: startPayload)
-            await applyPreferredExperienceIfNeeded()
         } catch {
+            guard isCurrent(generation) else { return }
             isLoading = false
             errorMessage = error.localizedDescription
         }
@@ -385,26 +442,10 @@ final class PlaybackController: NSObject, ObservableObject {
         availableExperiences = order.filter { available.contains($0) }
     }
 
-    private func preference(for experience: AVExperienceController.Experience) -> PlayerExperiencePreference? {
-        switch experience {
-        case .embedded:
-            return .window
-        case .expanded:
-            return .theater
-        case .multiview:
-            return nil
-        default:
-            if #available(visionOS 26.0, *), experience == .immersive {
-                return .immersive
-            }
-            return nil
-        }
-    }
-
     func selectExperience(_ experience: AVExperienceController.Experience) {
-        guard let viewController else { return }
+        guard let viewController, viewController.experienceController.experience != experience else { return }
         hasAppliedPreferredExperience = true
-        if let preference = preference(for: experience) {
+        if let preference = PlayerExperiencePreference(experience: experience) {
             appModel?.preferredExperience = preference
         }
         Task { @MainActor in
@@ -416,28 +457,20 @@ final class PlaybackController: NSObject, ObservableObject {
     private func applyPreferredExperienceIfNeeded() async {
         guard !isLoading, !hasAppliedPreferredExperience, let appModel, let viewController else { return }
         guard appModel.autoRestoreExperience else { return }
-
-        switch appModel.preferredExperience {
-        case .window:
+        guard let target = appModel.preferredExperience.experience else { return }
+        if target == .embedded {
             hasAppliedPreferredExperience = true
-        case .theater:
-            guard availableExperiences.contains(.expanded) else { return }
-            hasAppliedPreferredExperience = true
-            _ = await viewController.experienceController.transition(to: .expanded)
-            currentExperience = viewController.experienceController.experience
-        case .immersive:
-            if #available(visionOS 26.0, *) {
-                guard availableExperiences.contains(.immersive) else { return }
-                hasAppliedPreferredExperience = true
-                _ = await viewController.experienceController.transition(to: .immersive)
-                currentExperience = viewController.experienceController.experience
-            }
+            return
         }
+        guard availableExperiences.contains(target) else { return }
+        hasAppliedPreferredExperience = true
+        _ = await viewController.experienceController.transition(to: target)
+        currentExperience = viewController.experienceController.experience
     }
 
     // MARK: - Playback reporting
 
-    private func reportPayload(positionTicks: Int64, active: ActivePlayback, isPaused: Bool) -> [String: Any] {
+    private func reportPayload(positionTicks: Int64, source: PlaybackSource, isPaused: Bool) -> [String: Any] {
         var body: [String: Any] = [
             "ItemId": request.itemId,
             "PositionTicks": positionTicks,
@@ -445,12 +478,12 @@ final class PlaybackController: NSObject, ObservableObject {
             "IsMuted": player.isMuted,
             "VolumeLevel": 100,
             "CanSeek": true,
-            "PlayMethod": active.playMethod
+            "PlayMethod": source.playMethod
         ]
-        if let sourceId = active.mediaSourceId {
+        if let sourceId = source.mediaSourceId {
             body["MediaSourceId"] = sourceId
         }
-        if let sessionId = active.playSessionId {
+        if let sessionId = source.playSessionId {
             body["PlaySessionId"] = sessionId
         }
         return body
@@ -468,13 +501,18 @@ final class PlaybackController: NSObject, ObservableObject {
     }
 
     private func reportProgress() async {
-        guard let appModel, !appModel.isOffline,
-              let client = appModel.authedClient, let active = activePlayback else { return }
+        guard let source = playbackSource else { return }
         let seconds = player.currentTime().seconds
         guard seconds.isFinite, seconds > 0 else { return }
+        let ticks = Format.ticks(seconds: seconds)
+        if source.isLocal {
+            downloads?.setLocalPositionTicks(ticks, for: request.itemId)
+        }
+        guard let appModel, !appModel.isOffline,
+              let client = appModel.client else { return }
         let payload = reportPayload(
-            positionTicks: Format.ticks(seconds: seconds),
-            active: active,
+            positionTicks: ticks,
+            source: source,
             isPaused: player.timeControlStatus == .paused
         )
         try? await client.reportPlayback(.progress, payload: payload)
@@ -489,16 +527,22 @@ final class PlaybackController: NSObject, ObservableObject {
     }
 
     func finishPlayback(completed: Bool, reportOnly: Bool = false) async {
-        guard let active = activePlayback else { return }
-        let payload = reportPayload(positionTicks: currentPositionTicks(), active: active, isPaused: false)
-        activePlayback = nil
+        guard let source = playbackSource else { return }
+        let ticks = currentPositionTicks()
+        let payload = reportPayload(positionTicks: ticks, source: source, isPaused: false)
+        playbackSource = nil
+        if source.isLocal {
+            downloads?.setLocalPositionTicks(completed ? nil : ticks, for: request.itemId)
+        }
         if completed || !reportOnly {
             player.pause()
         }
-        if let appModel, !appModel.isOffline, let client = appModel.authedClient {
+        if let appModel, !appModel.isOffline, let client = appModel.client {
             try? await client.reportPlayback(.stopped, payload: payload)
         }
-        appModel?.bumpRefresh()
+        if !reportOnly {
+            appModel?.bumpRefresh()
+        }
     }
 }
 

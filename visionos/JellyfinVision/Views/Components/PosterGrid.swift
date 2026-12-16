@@ -9,6 +9,7 @@ struct PosterLink: View {
             PosterCard(item: item, width: width)
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
     }
 }
 

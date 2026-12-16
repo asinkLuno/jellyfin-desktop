@@ -4,7 +4,6 @@ enum JellyfinError: LocalizedError {
     case invalidServerURL
     case http(status: Int, body: String?)
     case decoding(String)
-    case notAuthenticated
     case noPlayableSource
 
     var errorDescription: String? {
@@ -19,8 +18,6 @@ enum JellyfinError: LocalizedError {
             return detail.isEmpty ? "服务器返回错误（HTTP \(status)）" : "服务器返回错误（HTTP \(status)）：\(detail)"
         case .decoding(let message):
             return "解析服务器响应失败：\(message)"
-        case .notAuthenticated:
-            return "尚未登录"
         case .noPlayableSource:
             return "服务器没有返回可播放的媒体源"
         }
@@ -74,12 +71,12 @@ final class JellyfinClient: Sendable {
 
     private let session: URLSession
 
-    init(baseURL: URL, accessToken: String? = nil, deviceId: String) {
+    init(baseURL: URL, accessToken: String? = nil, deviceId: String, timeout: TimeInterval = 20) {
         self.baseURL = baseURL
         self.accessToken = accessToken
         self.deviceId = deviceId
         let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForRequest = timeout
         configuration.timeoutIntervalForResource = 120
         configuration.httpAdditionalHeaders = ["Accept": "application/json"]
         self.session = URLSession(configuration: configuration)
@@ -181,7 +178,9 @@ final class JellyfinClient: Sendable {
         var lastError: Error = JellyfinError.invalidServerURL
         for candidate in candidates {
             guard let url = normalizeBaseURL(candidate) else { continue }
-            let client = JellyfinClient(baseURL: url, deviceId: deviceId)
+            // Keep the scheme probe short so an http-only LAN server is not
+            // delayed by a full 20s https timeout.
+            let client = JellyfinClient(baseURL: url, deviceId: deviceId, timeout: 5)
             do {
                 let info: PublicSystemInfo = try await client.get("System/Info/Public")
                 return (url, info)
@@ -353,11 +352,14 @@ final class JellyfinClient: Sendable {
         subtitleStreamIndex: Int? = nil,
         allowDirectPlay: Bool
     ) async throws -> PlaybackInfoResponse {
+        // Selecting "off" sends -1; only a real subtitle index requires a
+        // transcode (AVPlayer cannot render embedded/server subtitles).
+        let subtitleRequiresTranscode = (subtitleStreamIndex ?? -1) >= 0
         var body: [String: Any] = [
             "UserId": userId,
             "DeviceProfile": deviceProfile,
-            "EnableDirectPlay": allowDirectPlay && subtitleStreamIndex == nil,
-            "EnableDirectStream": allowDirectPlay && subtitleStreamIndex == nil,
+            "EnableDirectPlay": allowDirectPlay && !subtitleRequiresTranscode,
+            "EnableDirectStream": allowDirectPlay && !subtitleRequiresTranscode,
             "EnableTranscoding": true,
             "AllowVideoStreamCopy": allowDirectPlay,
             "AllowAudioStreamCopy": allowDirectPlay,
@@ -389,5 +391,5 @@ final class JellyfinClient: Sendable {
         try await send(method: "POST", path: phase.rawValue, body: payload)
     }
 
-    static let itemFields = "PrimaryImageAspectRatio,Overview,MediaSources,UserData,SortName,ChildCount,RecursiveItemCount,SeriesPrimaryImage,SeriesThumbImage"
+    static let itemFields = "PrimaryImageAspectRatio,Overview,MediaSources,UserData,SortName,SeriesPrimaryImage,SeriesThumbImage"
 }

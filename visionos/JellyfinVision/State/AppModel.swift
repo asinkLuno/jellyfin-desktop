@@ -112,8 +112,10 @@ final class AppModel: ObservableObject {
         let cachedUser = try? JSONDecoder().decode(UserDto.self, from: userData)
         let restoredClient = JellyfinClient(baseURL: url, accessToken: token, deviceId: deviceId)
         do {
-            let verifiedUser = try await restoredClient.currentUser()
-            let info = try? await restoredClient.systemInfo()
+            async let userTask = restoredClient.currentUser()
+            async let infoTask = Self.fetchSystemInfo(restoredClient)
+            let verifiedUser = try await userTask
+            let info = await infoTask
             baseURL = url
             serverInfo = info
             user = verifiedUser
@@ -208,9 +210,12 @@ final class AppModel: ObservableObject {
         user = nil
         client = nil
         libraries = []
-        libraries = []
         isOffline = false
         phase = .signedOut
+    }
+
+    private nonisolated static func fetchSystemInfo(_ client: JellyfinClient) async -> PublicSystemInfo? {
+        try? await client.systemInfo()
     }
 
     // MARK: - Library
@@ -227,10 +232,4 @@ final class AppModel: ObservableObject {
     func bumpRefresh() {
         refreshToken += 1
     }
-}
-
-extension AppModel {
-    /// 供视图使用：已登录客户端与用户的便捷访问。
-    var authedClient: JellyfinClient? { client }
-    var userId: String? { user?.Id }
 }

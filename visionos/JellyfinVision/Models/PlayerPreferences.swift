@@ -1,3 +1,4 @@
+import AVKit
 import CoreGraphics
 import Foundation
 
@@ -21,6 +22,57 @@ enum PlayerExperiencePreference: String, CaseIterable, Identifiable {
         case .window: return "macwindow"
         case .theater: return "rectangle.inset.filled"
         case .immersive: return "visionpro"
+        }
+    }
+
+    var experience: AVExperienceController.Experience? {
+        switch self {
+        case .window: return .embedded
+        case .theater: return .expanded
+        case .immersive:
+            if #available(visionOS 26.0, *) {
+                return .immersive
+            }
+            return nil
+        }
+    }
+
+    init?(experience: AVExperienceController.Experience) {
+        switch experience {
+        case .embedded:
+            self = .window
+        case .expanded:
+            self = .theater
+        case .multiview:
+            return nil
+        default:
+            if #available(visionOS 26.0, *), experience == .immersive {
+                self = .immersive
+            } else {
+                return nil
+            }
+        }
+    }
+}
+
+extension AVExperienceController.Experience {
+    var displayTitle: String {
+        if let preference = PlayerExperiencePreference(experience: self) {
+            return preference.title
+        }
+        switch self {
+        case .multiview: return "多视图"
+        default: return "视角"
+        }
+    }
+
+    var displayIcon: String {
+        if let preference = PlayerExperiencePreference(experience: self) {
+            return preference.icon
+        }
+        switch self {
+        case .multiview: return "rectangle.on.rectangle"
+        default: return "eye"
         }
     }
 }

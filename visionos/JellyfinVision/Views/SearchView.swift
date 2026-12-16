@@ -7,6 +7,7 @@ struct SearchView: View {
     @State private var isSearching = false
     @State private var searched = false
     @State private var errorMessage: String?
+    @State private var searchTask: Task<Void, Never>?
 
     var body: some View {
         ScrollView {
@@ -34,25 +35,30 @@ struct SearchView: View {
         .navigationTitle("搜索")
         .searchable(text: $query, prompt: "搜索电影、剧集、音乐")
         .onSubmit(of: .search) {
-            Task { await search() }
+            startSearch()
         }
     }
 
-    private func search() async {
+    private func startSearch() {
+        searchTask?.cancel()
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty,
-              let client = appModel.authedClient,
-              let userId = appModel.userId else { return }
-        isSearching = true
+              let client = appModel.client,
+              let userId = appModel.user?.Id else { return }
         searched = true
+        isSearching = true
         errorMessage = nil
-        defer { isSearching = false }
-
-        do {
-            results = try await client.search(userId: userId, term: term)
-        } catch {
-            results = []
-            errorMessage = error.localizedDescription
+        searchTask = Task {
+            do {
+                let found = try await client.search(userId: userId, term: term)
+                guard !Task.isCancelled else { return }
+                results = found
+            } catch {
+                guard !Task.isCancelled else { return }
+                results = []
+                errorMessage = error.localizedDescription
+            }
+            isSearching = false
         }
     }
 }

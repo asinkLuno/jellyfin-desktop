@@ -11,6 +11,7 @@ enum SidebarSelection: Hashable {
 struct MainView: View {
     @EnvironmentObject private var appModel: AppModel
     @State private var selection: SidebarSelection? = .home
+    @State private var path = NavigationPath()
 
     var body: some View {
         NavigationSplitView {
@@ -39,15 +40,15 @@ struct MainView: View {
             .listStyle(.sidebar)
             .navigationTitle("Jellyfin")
         } detail: {
-            NavigationStack {
+            NavigationStack(path: $path) {
                 detailView
                     .navigationDestination(for: BaseItemDto.self) { item in
                         ItemDetailView(item: item)
                     }
             }
         }
-        .task {
-            await appModel.loadLibraries()
+        .onChange(of: selection) { _, _ in
+            path = NavigationPath()
         }
     }
 

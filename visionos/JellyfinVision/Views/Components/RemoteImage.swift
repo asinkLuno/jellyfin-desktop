@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct RemoteImage: View {
     let url: URL?
@@ -6,34 +7,42 @@ struct RemoteImage: View {
     var cornerRadius: CGFloat = 12
     var placeholderSystemImage: String = "photo"
 
+    @State private var image: UIImage?
+    @State private var failed = false
+
     var body: some View {
+        let displayed = image ?? url.flatMap { ImageCache.shared.image(for: $0) }
         Color.secondary.opacity(0.15)
             .aspectRatio(aspectRatio, contentMode: .fit)
             .overlay {
-                if let url {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image
-                                .resizable()
-                                .scaledToFill()
-                        case .failure:
-                            Image(systemName: placeholderSystemImage)
-                                .font(.title2)
-                                .foregroundStyle(.secondary)
-                        case .empty:
-                            ProgressView()
-                        @unknown default:
-                            EmptyView()
-                        }
-                    }
-                } else {
+                if let displayed {
+                    Image(uiImage: displayed)
+                        .resizable()
+                        .scaledToFill()
+                } else if url == nil || failed {
                     Image(systemName: placeholderSystemImage)
                         .font(.title2)
                         .foregroundStyle(.secondary)
+                } else {
+                    ProgressView()
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            .task(id: url) {
+                failed = false
+                guard let url else {
+                    image = nil
+                    return
+                }
+                image = nil
+                let loaded = await ImageCache.shared.load(url)
+                guard !Task.isCancelled else { return }
+                if let loaded {
+                    image = loaded
+                } else {
+                    failed = true
+                }
+            }
     }
 }
 
@@ -81,12 +90,12 @@ struct PosterCard: View {
     }
 
     private var imageURL: URL? {
-        guard let baseURL = appModel.baseURL else { return nil }
+        guard let client = appModel.client else { return nil }
         if item.itemType == "Episode" {
-            if let thumb = ImageURL.thumb(baseURL: baseURL, item: item, maxWidth: 600, token: appModel.client?.accessToken) {
+            if let thumb = ImageURL.thumb(client: client, item: item, maxWidth: 600) {
                 return thumb
             }
         }
-        return ImageURL.primary(baseURL: baseURL, item: item, maxWidth: 400, token: appModel.client?.accessToken)
+        return ImageURL.primary(client: client, item: item, maxWidth: 400)
     }
 }
