@@ -3,7 +3,7 @@ import Foundation
 /// 对应原仓库 `native/nativeshell.js` 中的 `getDeviceProfile()`：
 /// 告诉 Jellyfin 服务器当前设备能直连什么、转码时需要什么格式。
 enum DeviceProfileBuilder {
-    static func build(maxBitrate: Int, directPlayEnabled: Bool) -> [String: Any] {
+    static func build(maxBitrate: Int, directPlayEnabled: Bool, hdrEnabled: Bool = true) -> [String: Any] {
         var directPlayProfiles: [[String: Any]] = []
         if directPlayEnabled {
             directPlayProfiles = [
@@ -57,16 +57,19 @@ enum DeviceProfileBuilder {
             "DirectPlayProfiles": directPlayProfiles,
             "TranscodingProfiles": transcodingProfiles,
             "SubtitleProfiles": subtitleProfiles,
-            "CodecProfiles": [
+            "CodecProfiles": hdrEnabled ? [] : [
                 [
                     "Type": "Video",
                     "Conditions": [
+                        "DOVI", "DOVIWithHDR10", "DOVIWithHLG", "DOVIWithSDR",
+                        "HDR10", "HLG", "HDR10Plus"
+                    ].map { range in
                         [
                             "Condition": "NotEquals",
                             "Property": "VideoRangeType",
-                            "Value": "DOVI"
+                            "Value": range
                         ]
-                    ]
+                    }
                 ]
             ]
         ]

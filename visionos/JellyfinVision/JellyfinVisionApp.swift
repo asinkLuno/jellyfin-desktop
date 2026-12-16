@@ -3,11 +3,13 @@ import SwiftUI
 @main
 struct JellyfinVisionApp: App {
     @StateObject private var appModel = AppModel()
+    @StateObject private var downloads = DownloadStore()
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(appModel)
+                .environmentObject(downloads)
                 .frame(minWidth: 960, minHeight: 640)
         }
         .defaultSize(width: 1280, height: 900)
@@ -16,8 +18,12 @@ struct JellyfinVisionApp: App {
             if let request {
                 PlayerView(request: request)
                     .environmentObject(appModel)
+                    .environmentObject(downloads)
             }
         }
-        .defaultSize(width: 1280, height: 720)
+        .defaultSize(
+            width: appModel.playerWindowPreset.size.width,
+            height: appModel.playerWindowPreset.size.height
+        )
     }
 }

@@ -95,6 +95,12 @@ final class JellyfinClient: Sendable {
         baseURL.appendingJellyfinPath(path, query: query)
     }
 
+    func downloadRequest(itemId: String) -> URLRequest {
+        var request = URLRequest(url: endpoint("Items/\(itemId)/Download"))
+        request.setValue(authorizationHeader(), forHTTPHeaderField: "Authorization")
+        return request
+    }
+
     private func authorizationHeader() -> String {
         var parts = [
             "Client=\"\(Self.clientName)\"",

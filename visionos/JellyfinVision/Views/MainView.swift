@@ -3,6 +3,7 @@ import SwiftUI
 enum SidebarSelection: Hashable {
     case home
     case search
+    case downloads
     case settings
     case library(String)
 }
@@ -19,6 +20,8 @@ struct MainView: View {
                         .tag(SidebarSelection.home)
                     Label("搜索", systemImage: "magnifyingglass")
                         .tag(SidebarSelection.search)
+                    Label("离线下载", systemImage: "arrow.down.circle")
+                        .tag(SidebarSelection.downloads)
                 }
                 if !appModel.libraries.isEmpty {
                     Section("媒体库") {
@@ -55,6 +58,8 @@ struct MainView: View {
             HomeView()
         case .search:
             SearchView()
+        case .downloads:
+            DownloadsView()
         case .settings:
             SettingsView()
         case .library(let id):

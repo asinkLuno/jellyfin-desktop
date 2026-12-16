@@ -32,6 +32,26 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(maxBitrateMbps, forKey: Keys.maxBitrate) }
     }
 
+    // Vision Pro playback preferences
+    @Published var hdrEnabled: Bool {
+        didSet { defaults.set(hdrEnabled, forKey: Keys.hdrEnabled) }
+    }
+    @Published var spatialAudioEnabled: Bool {
+        didSet { defaults.set(spatialAudioEnabled, forKey: Keys.spatialAudioEnabled) }
+    }
+    @Published var autoRestoreExperience: Bool {
+        didSet { defaults.set(autoRestoreExperience, forKey: Keys.autoRestoreExperience) }
+    }
+    @Published var preferredExperience: PlayerExperiencePreference {
+        didSet { defaults.set(preferredExperience.rawValue, forKey: Keys.preferredExperience) }
+    }
+    @Published var playerWindowPreset: PlayerWindowPreset {
+        didSet { defaults.set(playerWindowPreset.rawValue, forKey: Keys.playerWindowPreset) }
+    }
+
+    /// True when the session was restored from cache while the server is unreachable.
+    @Published var isOffline = false
+
     @Published var refreshToken = 0
 
     let deviceId: String
@@ -44,6 +64,11 @@ final class AppModel: ObservableObject {
         static let user = "jf.user"
         static let directPlay = "jf.directPlay"
         static let maxBitrate = "jf.maxBitrateMbps"
+        static let hdrEnabled = "jf.hdrEnabled"
+        static let spatialAudioEnabled = "jf.spatialAudioEnabled"
+        static let autoRestoreExperience = "jf.autoRestoreExperience"
+        static let preferredExperience = "jf.preferredExperience"
+        static let playerWindowPreset = "jf.playerWindowPreset"
     }
 
     var maxBitrate: Int {
@@ -61,6 +86,11 @@ final class AppModel: ObservableObject {
         }
         directPlayEnabled = defaults.object(forKey: Keys.directPlay) as? Bool ?? true
         maxBitrateMbps = defaults.object(forKey: Keys.maxBitrate) as? Int ?? 20
+        hdrEnabled = defaults.object(forKey: Keys.hdrEnabled) as? Bool ?? true
+        spatialAudioEnabled = defaults.object(forKey: Keys.spatialAudioEnabled) as? Bool ?? true
+        autoRestoreExperience = defaults.object(forKey: Keys.autoRestoreExperience) as? Bool ?? true
+        preferredExperience = PlayerExperiencePreference(rawValue: defaults.string(forKey: Keys.preferredExperience) ?? "") ?? .window
+        playerWindowPreset = PlayerWindowPreset(rawValue: defaults.string(forKey: Keys.playerWindowPreset) ?? "") ?? .standard
         self.defaults = defaults
         // 注意：init 中给 @Published 赋值不会触发 didSet，因此不会回写默认值
 
@@ -75,11 +105,11 @@ final class AppModel: ObservableObject {
             let urlString = defaults.string(forKey: Keys.serverURL),
             let url = URL(string: urlString),
             let token = defaults.string(forKey: Keys.accessToken),
-            defaults.data(forKey: Keys.user) != nil
+            let userData = defaults.data(forKey: Keys.user)
         else {
             return
         }
-
+        let cachedUser = try? JSONDecoder().decode(UserDto.self, from: userData)
         let restoredClient = JellyfinClient(baseURL: url, accessToken: token, deviceId: deviceId)
         do {
             let verifiedUser = try await restoredClient.currentUser()
@@ -88,11 +118,22 @@ final class AppModel: ObservableObject {
             serverInfo = info
             user = verifiedUser
             client = restoredClient
+            isOffline = false
             phase = .signedIn
             await loadLibraries()
         } catch {
-            // token 失效或服务器不可达：清除本地会话，回到登录页
-            clearStoredSession()
+            if case JellyfinError.http(let status, _) = error, status == 401 || status == 403 {
+                clearStoredSession()
+            } else if let cachedUser {
+                // Server unreachable: keep the cached session so offline downloads stay playable.
+                baseURL = url
+                user = cachedUser
+                client = restoredClient
+                isOffline = true
+                phase = .signedIn
+            } else {
+                clearStoredSession()
+            }
         }
     }
 
@@ -145,6 +186,7 @@ final class AppModel: ObservableObject {
             pendingServerURL = nil
             pendingServerInfo = nil
             pendingUsers = []
+            isOffline = false
             phase = .signedIn
 
             await loadLibraries()
@@ -166,13 +208,15 @@ final class AppModel: ObservableObject {
         user = nil
         client = nil
         libraries = []
+        libraries = []
+        isOffline = false
         phase = .signedOut
     }
 
     // MARK: - Library
 
     func loadLibraries() async {
-        guard let client, let user else { return }
+        guard !isOffline, let client, let user else { return }
         do {
             libraries = try await client.userViews(userId: user.Id)
         } catch {

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ItemDetailView: View {
     @EnvironmentObject private var appModel: AppModel
+    @EnvironmentObject private var downloads: DownloadStore
     @Environment(\.openWindow) private var openWindow
     let item: BaseItemDto
 
@@ -132,6 +133,7 @@ struct ItemDetailView: View {
                     Label(playLabel, systemImage: "play.fill")
                 }
                 .buttonStyle(.borderedProminent)
+                downloadButton(for: current)
             }
 
             Button {
@@ -147,6 +149,52 @@ struct ItemDetailView: View {
                 Label(isPlayed ? "标记未看" : "标记已看", systemImage: isPlayed ? "checkmark.circle.fill" : "checkmark.circle")
             }
             .buttonStyle(.bordered)
+        }
+    }
+
+    @ViewBuilder
+    private func downloadButton(for target: BaseItemDto) -> some View {
+        switch downloads.state(for: target.Id) {
+        case .downloaded:
+            Button(role: .destructive) {
+                downloads.delete(itemId: target.Id)
+            } label: {
+                Label("删除下载", systemImage: "arrow.down.circle.fill")
+            }
+            .buttonStyle(.bordered)
+        case .downloading(let progress):
+            HStack(spacing: 8) {
+                ProgressView(value: progress)
+                    .frame(width: 90)
+                Text("下载中 \(Int(progress * 100))%")
+                    .font(.callout)
+                    .monospacedDigit()
+                Button("取消", role: .destructive) {
+                    downloads.delete(itemId: target.Id)
+                }
+                .buttonStyle(.bordered)
+            }
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    startDownload(target)
+                } label: {
+                    Label("重试下载", systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.bordered)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        case .notDownloaded:
+            Button {
+                startDownload(target)
+            } label: {
+                Label("下载离线", systemImage: "arrow.down.circle")
+            }
+            .buttonStyle(.bordered)
+            .disabled(!DownloadStore.canDownload(item: target))
+            .help(DownloadStore.canDownload(item: target) ? "保存到本机，离线观看" : "仅支持 MP4/MOV 或常见音频格式离线下载")
         }
     }
 
@@ -209,6 +257,11 @@ struct ItemDetailView: View {
             startPositionTicks: target.UserData?.PlaybackPositionTicks
         )
         openWindow(id: PlayerWindow.id, value: request)
+    }
+
+    private func startDownload(_ target: BaseItemDto) {
+        guard let client = appModel.authedClient else { return }
+        downloads.download(item: target, client: client)
     }
 
     private func load() async {

@@ -1,34 +1,18 @@
-import AVFoundation
 import AVKit
 import Combine
 import SwiftUI
 
 struct PlayerView: View {
     @EnvironmentObject private var appModel: AppModel
+    @EnvironmentObject private var downloads: DownloadStore
     @Environment(\.dismissWindow) private var dismissWindow
     let request: PlaybackRequest
 
-    @State private var player = AVPlayer()
-    @State private var isLoading = true
-    @State private var errorMessage: String?
-    @State private var mediaStreams: [MediaStream] = []
-    @State private var selectedAudioIndex: Int?
-    @State private var selectedSubtitleIndex: Int?
-    @State private var activePlayback: ActivePlayback?
-    @State private var didInitializeSelection = false
+    @StateObject private var controller: PlaybackController
 
-    private struct ActivePlayback {
-        let mediaSourceId: String?
-        let playSessionId: String?
-        let playMethod: String
-    }
-
-    private var audioStreams: [MediaStream] {
-        mediaStreams.filter { $0.streamType == "Audio" }
-    }
-
-    private var subtitleStreams: [MediaStream] {
-        mediaStreams.filter { $0.streamType == "Subtitle" }
+    init(request: PlaybackRequest) {
+        self.request = request
+        _controller = StateObject(wrappedValue: PlaybackController(request: request))
     }
 
     var body: some View {
@@ -36,28 +20,34 @@ struct PlayerView: View {
             Color.black
                 .ignoresSafeArea()
 
-            VideoPlayer(player: player)
-                .ignoresSafeArea()
+            PlayerSurface(player: controller.player) { viewController in
+                controller.attach(viewController: viewController)
+            }
+            .ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topBar
                     .padding(.top, 12)
                     .padding(.horizontal, 16)
                 Spacer()
+                if !controller.isLoading && controller.errorMessage == nil {
+                    bottomControls
+                        .padding(.bottom, 24)
+                }
             }
 
-            if isLoading {
+            if controller.isLoading {
                 ProgressView("准备播放…")
                     .padding(20)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
 
-            if let errorMessage {
+            if let errorMessage = controller.errorMessage {
                 VStack(spacing: 16) {
                     Label(errorMessage, systemImage: "exclamationmark.triangle")
                         .multilineTextAlignment(.center)
                     Button("重试") {
-                        Task { await load(seekSeconds: nil) }
+                        controller.retry()
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -66,35 +56,49 @@ struct PlayerView: View {
                 .padding(32)
             }
         }
+        .frame(width: appModel.playerWindowPreset.size.width, height: appModel.playerWindowPreset.size.height)
         .task {
-            configureAudioSession()
-            await load(seekSeconds: nil)
-            await runProgressLoop()
+            await controller.start(appModel: appModel, downloads: downloads)
         }
         .onDisappear {
-            stopPlayback()
+            controller.stopPlayback()
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { _ in
-            Task { await finishPlayback(completed: true) }
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { notification in
+            guard let item = notification.object as? AVPlayerItem, item === controller.player.currentItem else { return }
+            Task { await controller.finishPlayback(completed: true) }
         }
     }
 
     // MARK: - Top bar
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Text(request.itemName)
                 .font(.headline)
                 .lineLimit(1)
-            Spacer(minLength: 16)
-            if !audioStreams.isEmpty {
-                audioMenu
+            Spacer(minLength: 12)
+
+            ForEach(controller.availableExperiences, id: \.self) { experience in
+                Button {
+                    controller.selectExperience(experience)
+                } label: {
+                    Label(experienceTitle(experience), systemImage: experienceIcon(experience))
+                }
+                .buttonStyle(.bordered)
+                .tint(controller.currentExperience == experience ? Color.accentColor : Color.secondary)
             }
-            if !subtitleStreams.isEmpty {
-                subtitleMenu
+
+            if !controller.isLocalPlayback {
+                if !controller.audioStreams.isEmpty {
+                    audioMenu
+                }
+                if !controller.subtitleStreams.isEmpty {
+                    subtitleMenu
+                }
             }
+
             Button {
-                stopPlayback()
+                controller.stopPlayback()
                 dismissWindow(id: PlayerWindow.id)
             } label: {
                 Label("关闭", systemImage: "xmark")
@@ -108,11 +112,11 @@ struct PlayerView: View {
 
     private var audioMenu: some View {
         Menu {
-            ForEach(audioStreams) { stream in
+            ForEach(controller.audioStreams) { stream in
                 Button {
-                    selectAudio(stream.Index)
+                    controller.selectAudio(stream.Index)
                 } label: {
-                    if selectedAudioIndex == stream.Index {
+                    if controller.selectedAudioIndex == stream.Index {
                         Label(streamLabel(stream), systemImage: "checkmark")
                     } else {
                         Text(streamLabel(stream))
@@ -128,19 +132,19 @@ struct PlayerView: View {
     private var subtitleMenu: some View {
         Menu {
             Button {
-                selectSubtitle(-1)
+                controller.selectSubtitle(-1)
             } label: {
-                if selectedSubtitleIndex == -1 {
+                if controller.selectedSubtitleIndex == -1 {
                     Label("关闭字幕", systemImage: "checkmark")
                 } else {
                     Text("关闭字幕")
                 }
             }
-            ForEach(subtitleStreams) { stream in
+            ForEach(controller.subtitleStreams) { stream in
                 Button {
-                    selectSubtitle(stream.Index)
+                    controller.selectSubtitle(stream.Index)
                 } label: {
-                    if selectedSubtitleIndex == stream.Index {
+                    if controller.selectedSubtitleIndex == stream.Index {
                         Label(streamLabel(stream), systemImage: "checkmark")
                     } else {
                         Text(streamLabel(stream))
@@ -152,6 +156,49 @@ struct PlayerView: View {
         }
         .buttonStyle(.bordered)
     }
+
+    // MARK: - Bottom controls
+
+    private var bottomControls: some View {
+        HStack(spacing: 24) {
+            controlButton(title: "后退 10 秒", systemImage: "gobackward.10", size: 64) {
+                controller.skip(by: -10)
+            }
+            controlButton(
+                title: controller.isPlaying ? "暂停" : "播放",
+                systemImage: controller.isPlaying ? "pause.fill" : "play.fill",
+                size: 76
+            ) {
+                controller.togglePlayPause()
+            }
+            controlButton(title: "前进 10 秒", systemImage: "goforward.10", size: 64) {
+                controller.skip(by: 10)
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 14)
+        .background(.ultraThinMaterial, in: Capsule())
+    }
+
+    private func controlButton(
+        title: String,
+        systemImage: String,
+        size: CGFloat,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: size * 0.4, weight: .semibold))
+                .frame(width: size, height: size)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel(title)
+        .help(title)
+    }
+
+    // MARK: - Helpers
 
     private func streamLabel(_ stream: MediaStream) -> String {
         if let display = stream.DisplayTitle, !display.isEmpty {
@@ -166,253 +213,35 @@ struct PlayerView: View {
         return "轨道 \(stream.Index)"
     }
 
-    // MARK: - Track switching
-
-    private func selectAudio(_ index: Int) {
-        guard index != selectedAudioIndex else { return }
-        selectedAudioIndex = index
-        reloadFromCurrentPosition()
-    }
-
-    private func selectSubtitle(_ index: Int) {
-        guard index != selectedSubtitleIndex else { return }
-        selectedSubtitleIndex = index
-        reloadFromCurrentPosition()
-    }
-
-    private func reloadFromCurrentPosition() {
-        let seconds = player.currentTime().seconds
-        let seek = seconds.isFinite ? seconds : nil
-        Task { await load(seekSeconds: seek) }
-    }
-
-    // MARK: - Playback loading
-
-    private func load(seekSeconds: Double?) async {
-        guard let client = appModel.authedClient, let userId = appModel.userId else {
-            isLoading = false
-            errorMessage = "尚未登录"
-            return
-        }
-
-        isLoading = true
-        errorMessage = nil
-
-        // 切换轨道时先结束上一段上报
-        if activePlayback != nil {
-            await finishPlayback(completed: false, reportOnly: true)
-        }
-
-        do {
-            let profile = DeviceProfileBuilder.build(
-                maxBitrate: appModel.maxBitrate,
-                directPlayEnabled: appModel.directPlayEnabled
-            )
-            let response = try await client.playbackInfo(
-                itemId: request.itemId,
-                userId: userId,
-                deviceProfile: profile,
-                audioStreamIndex: selectedAudioIndex,
-                subtitleStreamIndex: selectedSubtitleIndex,
-                allowDirectPlay: appModel.directPlayEnabled
-            )
-
-            guard let source = response.MediaSources?.first(where: {
-                $0.TranscodingUrl != nil || $0.SupportsDirectPlay == true
-            }) ?? response.MediaSources?.first else {
-                throw JellyfinError.noPlayableSource
+    private func experienceTitle(_ experience: AVExperienceController.Experience) -> String {
+        switch experience {
+        case .embedded:
+            return "窗口"
+        case .expanded:
+            return "剧院"
+        case .multiview:
+            return "多视图"
+        default:
+            if #available(visionOS 26.0, *), experience == .immersive {
+                return "沉浸式"
             }
+            return "视角"
+        }
+    }
 
-            let streams = source.MediaStreams ?? []
-            mediaStreams = streams
-            if !didInitializeSelection {
-                didInitializeSelection = true
-                if selectedAudioIndex == nil {
-                    selectedAudioIndex = source.DefaultAudioStreamIndex
-                        ?? streams.first(where: { $0.streamType == "Audio" })?.Index
-                }
-                if selectedSubtitleIndex == nil {
-                    selectedSubtitleIndex = source.DefaultSubtitleStreamIndex
-                }
+    private func experienceIcon(_ experience: AVExperienceController.Experience) -> String {
+        switch experience {
+        case .embedded:
+            return "macwindow"
+        case .expanded:
+            return "rectangle.inset.filled"
+        case .multiview:
+            return "rectangle.on.rectangle"
+        default:
+            if #available(visionOS 26.0, *), experience == .immersive {
+                return "visionpro"
             }
-
-            guard let url = playbackURL(source: source, client: client) else {
-                throw JellyfinError.noPlayableSource
-            }
-
-            let isTranscode = !(source.TranscodingUrl ?? "").isEmpty
-            let asset = AVURLAsset(url: url)
-            let playerItem = AVPlayerItem(asset: asset)
-            player.replaceCurrentItem(with: playerItem)
-
-            let active = ActivePlayback(
-                mediaSourceId: source.Id,
-                playSessionId: response.PlaySessionId ?? source.PlaySessionId,
-                playMethod: isTranscode ? "Transcode" : "DirectPlay"
-            )
-            activePlayback = active
-
-            let startSeconds = resolveStartSeconds(source: source, override: seekSeconds)
-            if startSeconds > 1 {
-                _ = await player.seek(
-                    to: CMTime(seconds: startSeconds, preferredTimescale: 600),
-                    toleranceBefore: .zero,
-                    toleranceAfter: .zero
-                )
-            }
-            player.play()
-            isLoading = false
-
-            let startPayload = reportPayload(
-                positionTicks: Format.ticks(seconds: startSeconds),
-                active: active,
-                isPaused: false
-            )
-            try? await client.reportPlayback(.start, payload: startPayload)
-        } catch {
-            isLoading = false
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func resolveStartSeconds(source: MediaSourceInfo, override: Double?) -> Double {
-        if let override {
-            return override
-        }
-        guard let ticks = request.startPositionTicks, ticks > 0 else { return 0 }
-        let seconds = Format.seconds(fromTicks: ticks)
-        let runtime = Format.seconds(fromTicks: source.RunTimeTicks ?? 0)
-        if runtime > 0 && seconds >= runtime * 0.95 {
-            return 0
-        }
-        return seconds
-    }
-
-    private func playbackURL(source: MediaSourceInfo, client: JellyfinClient) -> URL? {
-        let baseURL = client.baseURL
-        let token = client.accessToken
-
-        if let transcoding = source.TranscodingUrl, !transcoding.isEmpty {
-            var url: URL?
-            let basePath = baseURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if transcoding.hasPrefix("http://") || transcoding.hasPrefix("https://") {
-                url = URL(string: transcoding)
-            } else if !basePath.isEmpty {
-                let prefix = "/" + basePath
-                if transcoding.hasPrefix(prefix) || transcoding.hasPrefix(basePath) {
-                    url = URL(string: transcoding, relativeTo: baseURL.jellyfinOrigin)?.absoluteURL
-                } else if transcoding.hasPrefix("/") {
-                    // 反向代理子路径下，服务器返回的根路径需要补上子路径
-                    url = URL(string: prefix + transcoding, relativeTo: baseURL.jellyfinOrigin)?.absoluteURL
-                } else {
-                    url = URL(string: prefix + "/" + transcoding, relativeTo: baseURL.jellyfinOrigin)?.absoluteURL
-                }
-            } else {
-                url = URL(string: transcoding, relativeTo: baseURL.jellyfinOrigin)?.absoluteURL
-            }
-            guard let finalURL = url else { return nil }
-            return appendingAPIKey(finalURL, token: token)
-        }
-
-        // Direct play
-        let containerRaw = source.Container?
-            .split(separator: ",")
-            .first
-            .map(String.init) ?? "mp4"
-        let container = containerRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "mp4" : containerRaw
-        let hasVideo = source.MediaStreams?.contains(where: { $0.streamType == "Video" }) ?? true
-        let path = hasVideo
-            ? "Videos/\(request.itemId)/stream.\(container)"
-            : "Audio/\(request.itemId)/stream.\(container)"
-        var query: [URLQueryItem] = [URLQueryItem(name: "Static", value: "true")]
-        if let sourceId = source.Id {
-            query.append(URLQueryItem(name: "MediaSourceId", value: sourceId))
-        }
-        if let token {
-            query.append(URLQueryItem(name: "api_key", value: token))
-        }
-        return baseURL.appendingJellyfinPath(path, query: query)
-    }
-
-    private func appendingAPIKey(_ url: URL, token: String?) -> URL {
-        guard let token else { return url }
-        return url.appendingQueryItem(URLQueryItem(name: "api_key", value: token))
-    }
-
-    // MARK: - Playback reporting
-
-    private func reportPayload(positionTicks: Int64, active: ActivePlayback, isPaused: Bool) -> [String: Any] {
-        var body: [String: Any] = [
-            "ItemId": request.itemId,
-            "PositionTicks": positionTicks,
-            "IsPaused": isPaused,
-            "IsMuted": player.isMuted,
-            "VolumeLevel": 100,
-            "CanSeek": true,
-            "PlayMethod": active.playMethod
-        ]
-        if let sourceId = active.mediaSourceId {
-            body["MediaSourceId"] = sourceId
-        }
-        if let sessionId = active.playSessionId {
-            body["PlaySessionId"] = sessionId
-        }
-        return body
-    }
-
-    private func runProgressLoop() async {
-        while !Task.isCancelled {
-            do {
-                try await Task.sleep(nanoseconds: 10_000_000_000)
-            } catch {
-                return
-            }
-            await reportProgress()
-        }
-    }
-
-    private func reportProgress() async {
-        guard let client = appModel.authedClient, let active = activePlayback else { return }
-        let seconds = player.currentTime().seconds
-        guard seconds.isFinite, seconds > 0 else { return }
-        let payload = reportPayload(
-            positionTicks: Format.ticks(seconds: seconds),
-            active: active,
-            isPaused: player.timeControlStatus == .paused
-        )
-        try? await client.reportPlayback(.progress, payload: payload)
-    }
-
-    private func currentPositionTicks() -> Int64 {
-        let seconds = player.currentTime().seconds
-        if seconds.isFinite && seconds > 0 {
-            return Format.ticks(seconds: seconds)
-        }
-        return request.startPositionTicks ?? 0
-    }
-
-    private func finishPlayback(completed: Bool, reportOnly: Bool = false) async {
-        guard let client = appModel.authedClient, let active = activePlayback else { return }
-        let payload = reportPayload(positionTicks: currentPositionTicks(), active: active, isPaused: false)
-        activePlayback = nil
-        if completed || !reportOnly {
-            player.pause()
-        }
-        try? await client.reportPlayback(.stopped, payload: payload)
-        appModel.bumpRefresh()
-    }
-
-    private func stopPlayback() {
-        Task { await finishPlayback(completed: false) }
-    }
-
-    private func configureAudioSession() {
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .moviePlayback)
-            try session.setActive(true)
-        } catch {
-            // 不支持音频会话的环境（如某些模拟器）忽略即可
+            return "eye"
         }
     }
 }
